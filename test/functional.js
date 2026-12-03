@@ -1016,9 +1016,69 @@ describe('MessageStream Functional Tests', () => {
     await assert.rejects(ms.get_data(), { code: 'ERR_STREAM_DESTROYED' })
     assert.equal(ms.listenerCount('_write_complete'), 0)
     assert.equal(ms.listenerCount('_write_failed'), 0)
+    // let the pending open finish; its handler removes the file
+    await new Promise((r) => setTimeout(r, 50))
+    assert.equal(fs.existsSync(path.join(TMP_DIR, `${id}.eml`)), false)
+  })
+
+  it('a spool error after destroy() is not emitted', async () => {
+    const cfg = {
+      main: { spool_after: 10, spool_dir: path.join(TMP_DIR, 'missing') },
+    }
+    const ms = new MessageStream(cfg, 'test-error-after-destroy')
+    const errors = []
+    ms.on('error', (err) => errors.push(err.code))
+    ms.add_line('Header: 1\r\n')
+    ms.add_line(`${'A'.repeat(100)}\r\n`)
+    const ended = ms.add_line_end()
+    ms.destroy()
+    await assert.rejects(ended, { code: 'ERR_STREAM_DESTROYED' })
+    await new Promise((r) => setTimeout(r, 50))
+    assert.deepEqual(errors, [])
+  })
+
+  it('unpipe() rejects a pending get_data()', async () => {
+    const ms = new MessageStream({ main: {} }, 'test-get-data-unpipe')
+    ms.add_line('Header: 1\r\n')
+    const pending = ms.get_data()
+    ms.unpipe()
+    await assert.rejects(pending, { code: 'ABORT_ERR' })
+    assert.equal(ms.listenerCount('error'), 0)
+    assert.equal(ms.listenerCount('_write_complete'), 0)
+    await ms.add_line_end()
+    assert.equal((await ms.get_data()).toString(), 'Header: 1\r\n')
+  })
+
+  it('unpipe() ends a pending for await with an error', async () => {
+    const ms = new MessageStream({ main: {} }, 'test-iter-unpipe')
+    ms.add_line('Header: 1\r\n')
+    const iterating = (async () => {
+      for await (const chunk of ms) assert.ok(chunk)
+    })()
+    ms.unpipe()
+    await assert.rejects(iterating, { code: 'ABORT_ERR' })
+    assert.equal(ms.listenerCount('error'), 0)
+  })
+
+  it('for await throws a spool read error', async () => {
+    const cfg = { main: { spool_after: 10, spool_dir: TMP_DIR } }
+    const id = 'test-iter-read-error'
+    const ms = new MessageStream(cfg, id)
+    ms.add_line('Header: x\r\n')
+    ms.add_line('\r\n')
+    ms.add_line('spooled body\r\n')
+    await ms.add_line_end()
+    ms.destroy()
     assert.ok(
       await waitUntil(() => !fs.existsSync(path.join(TMP_DIR, `${id}.eml`))),
     )
+    await assert.rejects(
+      (async () => {
+        for await (const chunk of ms) assert.ok(chunk)
+      })(),
+      { code: 'ENOENT' },
+    )
+    assert.equal(ms.listenerCount('error'), 0)
   })
 
   it('get_data() settles when passed end: false', async () => {

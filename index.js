@@ -29,6 +29,12 @@ const MAX_IDX_KEYS = 1000
 
 const SPOOL_AFTER_DEFAULT = 25 * 1024 * 1024
 
+/** @param {string} what */
+const cancelled = (what) =>
+  Object.assign(new Error(`${what} cancelled by unpipe()`), {
+    code: 'ABORT_ERR',
+  })
+
 /** @param {unknown} raw */
 function resolveSpoolAfter(raw) {
   if (raw === undefined || raw === null) return SPOOL_AFTER_DEFAULT
@@ -256,8 +262,9 @@ class MessageStream extends Stream {
         setImmediate(() => this.#write())
       })
       this.#ws.on('error', (/** @type {NodeJS.ErrnoException} */ err) => {
-        // destroy() fails an in-flight write with this
-        if (err.code === 'ERR_STREAM_DESTROYED') return
+        // destroy() fails an in-flight write with this, and has already
+        // failed the pending write for anything after it
+        if (err.code === 'ERR_STREAM_DESTROYED' || this.#destroyed) return
         this.#failWrite(err)
         this.emit('error', err)
       })
@@ -463,7 +470,7 @@ class MessageStream extends Stream {
   /**
    * Collect the message into a Buffer.
    * @param {PipeOptions} [options]
-   * @returns {Promise<Buffer>} rejects on a read error, or while another pipe is active
+   * @returns {Promise<Buffer>} rejects on a read error, when unpipe() cancels it, or while another pipe is active
    * @throws {TypeError} when passed a callback
    */
   get_data(options = {}) {
@@ -473,7 +480,10 @@ class MessageStream extends Stream {
     return new Promise((resolve, reject) => {
       /** @type {Buffer[]} */
       const chunks = []
-      const onError = (/** @type {Error} */ err) => reject(err)
+      const onError = (/** @type {Error} */ err) => {
+        this.removeListener('error', onError)
+        reject(err)
+      }
       const collector = new Writable({
         write(chunk, _enc, done) {
           chunks.push(chunk)
@@ -488,6 +498,12 @@ class MessageStream extends Stream {
       // the collector is ours, so it always ends
       this.pipe(collector, { ...options, end: true })
       this.once('error', onError)
+      // unpipe() tears the pipe down without ending the collector
+      const teardown = this.#activeCleanup
+      this.#activeCleanup = () => {
+        teardown?.()
+        onError(cancelled('get_data()'))
+      }
     })
   }
 
@@ -497,7 +513,16 @@ class MessageStream extends Stream {
    */
   [Symbol.asyncIterator](options = {}) {
     const pass = new PassThrough()
-    this.pipe(pass, options)
+    this.pipe(pass, { ...options, end: true })
+    // the iterator is the only consumer, so it gets read errors and cancellation
+    const onError = (/** @type {Error} */ err) => pass.destroy(err)
+    this.once('error', onError)
+    pass.once('close', () => this.removeListener('error', onError))
+    const teardown = this.#activeCleanup
+    this.#activeCleanup = () => {
+      teardown?.()
+      pass.destroy(cancelled('iteration'))
+    }
     return pass[Symbol.asyncIterator]()
   }
 }
