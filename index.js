@@ -514,6 +514,9 @@ class MessageStream extends Stream {
    */
   [Symbol.asyncIterator](options = {}) {
     const pass = new PassThrough()
+    // the iterator only listens from its first next(); until then an error
+    // would be unhandled. It still sees the error through pass.errored.
+    pass.on('error', () => {})
     this.pipe(pass, { ...options, end: true })
     // the iterator is the only consumer, so it gets read errors and cancellation
     const onError = (/** @type {Error} */ err) => pass.destroy(err)

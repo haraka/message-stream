@@ -1039,6 +1039,15 @@ describe('MessageStream Functional Tests', () => {
     await assert.rejects(ms.add_line_end(), { code: 'ERR_STREAM_DESTROYED' })
   })
 
+  it('an iterator destroyed before its first next() rejects next()', async () => {
+    const ms = new MessageStream({ main: {} }, 'test-iter-before-next')
+    ms.add_line('Header: 1\r\n')
+    const iterator = ms[Symbol.asyncIterator]()
+    ms.destroy()
+    await new Promise((r) => setTimeout(r, 20))
+    await assert.rejects(iterator.next(), { code: 'ERR_STREAM_DESTROYED' })
+  })
+
   it('destroy() ends a for await waiting on an in-memory message', async () => {
     const ms = new MessageStream({ main: {} }, 'test-destroy-iter')
     ms.add_line('Header: 1\r\n')
