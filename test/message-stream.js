@@ -1,8 +1,8 @@
-const assert = require('assert/strict')
-const { describe, it } = require('node:test')
-const stream = require('stream')
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import stream from 'node:stream'
 
-const MessageStream = require('../index')
+import MessageStream from '../index.js'
 
 describe('message-stream', () => {
   it('is a Stream', () => {
@@ -18,10 +18,33 @@ describe('message-stream', () => {
     ms.add_line('I am body text\r\n')
     ms.add_line_end()
 
-    const data = await new Promise((resolve) => {
-      ms.get_data((data) => resolve(data))
-    })
+    const data = await ms.get_data()
     assert.ok(/^[A-Za-z]+: /.test(data.toString()))
+  })
+
+  it('add_line_end() resolves again once writing is complete', async () => {
+    const ms = new MessageStream({ main: {} }, 'msg')
+    ms.add_line('Header: test\r\n')
+    await ms.add_line_end()
+    await ms.add_line_end()
+  })
+
+  it('add_line_end(cb) and get_data(cb) throw a TypeError', async () => {
+    const ms = new MessageStream({ main: {} }, 'msg')
+    assert.throws(() => ms.add_line_end(() => {}), TypeError)
+    await ms.add_line_end()
+    assert.throws(() => ms.get_data(() => {}), TypeError)
+    assert.throws(() => ms.get_data({}, () => {}), TypeError)
+  })
+
+  it('get_data() rejects while another pipe is active', async () => {
+    const ms = new MessageStream({ main: {} }, 'msg')
+    ms.add_line('Header: test\r\n')
+    ms.add_line('\r\n')
+    const first = ms.get_data()
+    await assert.rejects(ms.get_data(), /currently piping/)
+    await ms.add_line_end()
+    assert.equal((await first).toString(), 'Header: test\r\n\r\n')
   })
 
   it('boundary index does not pollute Object.prototype', () => {
@@ -91,7 +114,7 @@ describe('empty message', function () {
   it('get_data() returns empty', async () => {
     const ms = new MessageStream({ main: {} }, 'empty-get', [])
     ms.add_line_end()
-    const data = await new Promise((resolve) => ms.get_data(resolve))
+    const data = await ms.get_data()
     assert.equal(data.toString(), '')
   })
 

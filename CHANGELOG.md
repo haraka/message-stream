@@ -4,6 +4,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+### [3.0.0] - 2026-12-03
+
+- change: publish as @haraka/message-stream
+- change: convert to ESM, require Node 24+
+- change: exports map; no deep imports
+- change: add_line_end() returns a promise
+- change: get_data() returns a promise
+- change(ChunkEmitter): end() takes no callback
+- feat: .d.ts generated from JSDoc
+- doc(README): show the ESM import
+- doc(README): drop buffer_size, unused since 2.0
+
 ### [2.0.10] - 2026-11-11
 
 - fix: emit a spool read error once
@@ -162,3 +174,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 [2.0.8]: https://github.com/haraka/message-stream/releases/tag/v2.0.8
 [2.0.9]: https://github.com/haraka/message-stream/releases/tag/v2.0.9
 [2.0.10]: https://github.com/haraka/message-stream/releases/tag/v2.0.10
+[3.0.0]: https://github.com/haraka/message-stream/releases/tag/v3.0.0

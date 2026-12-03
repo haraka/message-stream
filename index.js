@@ -1,18 +1,35 @@
-'use strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { Stream, PassThrough, Writable } from 'node:stream'
 
-const fs = require('node:fs')
-const path = require('node:path')
-const { Stream, PassThrough, Writable } = require('node:stream')
+import ChunkEmitter from './lib/chunk-emitter.js'
+import HeaderSkipper from './lib/header-skipper.js'
+import LineTransformer from './lib/line-transformer.js'
 
-const ChunkEmitter = require('./lib/chunk-emitter')
-const HeaderSkipper = require('./lib/header-skipper')
-const LineTransformer = require('./lib/line-transformer')
+/**
+ * @typedef {object} MessageStreamConfig
+ * @property {{ spool_after?: number | string | null, spool_dir?: string }} [main]
+ *   spool_after: bytes to buffer before spooling to disk; -1 never spools; default 25 MiB.
+ *   spool_dir: default /tmp
+ */
+
+/**
+ * @typedef {object} PipeOptions
+ * @property {'\r\n' | '\n'} [line_endings] default '\r\n'
+ * @property {boolean} [dot_stuffed] default true: remove SMTP dot-stuffing
+ * @property {boolean} [dot_stuffing] legacy inverse of dot_stuffed
+ * @property {boolean} [ending_dot] append the SMTP terminating dot; keeps dot-stuffing
+ * @property {boolean} [clamd_style] ClamAV INSTREAM length framing
+ * @property {boolean} [skip_headers] emit the body only
+ * @property {boolean} [end] end the destination when done; default true
+ */
 
 const STATE = { HEADERS: 1, BODY: 2 }
 const MAX_IDX_KEYS = 1000
 
 const SPOOL_AFTER_DEFAULT = 25 * 1024 * 1024
 
+/** @param {unknown} raw */
 function resolveSpoolAfter(raw) {
   if (raw === undefined || raw === null) return SPOOL_AFTER_DEFAULT
   const n = typeof raw === 'number' ? raw : Number(raw)
@@ -27,18 +44,24 @@ function resolveSpoolAfter(raw) {
   return n
 }
 
+/**
+ * An SMTP message buffer: takes lines as they arrive, spools to disk past a
+ * size threshold, and replays the message to one consumer at a time.
+ */
 class MessageStream extends Stream {
-  // Public observable state
+  /** @type {string} */
   uuid
   bytes_read = 0
   state = STATE.HEADERS
   // null-prototype so attacker-controlled boundary names like `__proto__` or
   // `constructor` can't mutate Object.prototype via `idx[boundary] = ...`.
+  /** @type {Record<string, { start: number, end?: number }>} */
   idx = Object.create(null)
   spooling = false
   buffered = 0
   total_buffered = 0
   max_data_inflight = 0
+  /** @type {string[]} */
   headers
 
   // Private write-side state
@@ -51,7 +74,6 @@ class MessageStream extends Stream {
   #writeComplete = false
   #wsEnded = false
   #endCalled = false
-  #endCallback = null
   #idxCount = 0
   #destroyed = false
 
@@ -65,6 +87,11 @@ class MessageStream extends Stream {
   #spoolDir
   #filename
 
+  /**
+   * @param {MessageStreamConfig | null | undefined} cfg
+   * @param {string} id spool file name base: <spool_dir>/<id>.eml
+   * @param {string[]} [headers] emitted in place of the stored header block
+   */
   constructor(cfg = {}, id, headers) {
     super()
     if (!id) throw new Error('id required')
@@ -77,6 +104,7 @@ class MessageStream extends Stream {
 
   // ── Write side ────────────────────────────────────────────────────────────
 
+  /** @param {Buffer | string} line one line, with its line ending */
   add_line(line) {
     if (typeof line === 'string') line = Buffer.from(line)
 
@@ -118,12 +146,24 @@ class MessageStream extends Stream {
     this.#writeCe.fill(line)
   }
 
-  add_line_end(cb) {
+  /**
+   * Mark the end of the message.
+   * @returns {Promise<void>} resolves once all data is in memory or on disk
+   * @throws {TypeError} when passed a callback
+   */
+  add_line_end() {
+    // a callback would never be called, so fail loudly for callback-style callers
+    if (arguments.length)
+      throw new TypeError('add_line_end() takes no callback; await it')
     if (this.idx.body) this.idx.body.end = this.bytes_read
     this.#endCalled = true
-    if (typeof cb === 'function') this.#endCallback = cb
+    /** @type {Promise<void>} */
+    const written = this.#writeComplete
+      ? Promise.resolve()
+      : new Promise((resolve) => this.once('_write_complete', resolve))
     // Call _write() only if no new data was emitted
     if (!this.#writeCe?.end()) this.#write()
+    return written
   }
 
   #write(data) {
@@ -145,14 +185,12 @@ class MessageStream extends Stream {
         // see test: 'spool file is fully written before add_line_end callback fires'
         this.#wsEnded = true
         this.#ws.end(() => {
-          this.#endCallback?.()
           if (!this.#writeComplete) {
             this.#writeComplete = true
             this.emit('_write_complete')
           }
         })
       } else if (!this.#wsEnded) {
-        this.#endCallback?.()
         if (!this.#writeComplete) {
           this.#writeComplete = true
           this.emit('_write_complete')
@@ -215,6 +253,14 @@ class MessageStream extends Stream {
 
   // ── Read side ─────────────────────────────────────────────────────────────
 
+  /**
+   * Replay the message to destination. One pipe at a time.
+   * @template {NodeJS.WritableStream} T
+   * @param {T} destination
+   * @param {PipeOptions} [options]
+   * @returns {T} destination
+   * @throws {Error} while another pipe is active
+   */
   pipe(destination, options = {}) {
     if (this.#inPipe) throw new Error('Cannot pipe while currently piping')
 
@@ -339,22 +385,26 @@ class MessageStream extends Stream {
     return destination
   }
 
-  // Synchronously tear down the active pipe. Consumers should call this in
-  // error/timeout handlers before destroying the destination, since
-  // destination.destroy() emits 'close' on a later tick. No-op if idle.
-  // See haraka/message-stream#22.
+  /**
+   * Synchronously tear down the active pipe. Call it in error/timeout handlers
+   * before destroying the destination, since destination.destroy() emits
+   * 'close' on a later tick. No-op if idle. See haraka/message-stream#22.
+   */
   unpipe() {
     if (this.#activeCleanup) this.#activeCleanup()
   }
 
+  /** Pause the active pipe's source. */
   pause() {
     this.#currentSource?.pause()
   }
 
+  /** Resume the active pipe's source. */
   resume() {
     this.#currentSource?.resume()
   }
 
+  /** Close the spool file and remove it. */
   destroy() {
     this.#destroyed = true
     if (this.#openPending || !this.#fd) return
@@ -364,14 +414,40 @@ class MessageStream extends Stream {
     this.#ws.destroy()
   }
 
-  get_data(options, cb) {
-    if (arguments.length === 1) {
-      cb = options
-      options = {}
+  /**
+   * Collect the message into a Buffer.
+   * @param {PipeOptions} [options]
+   * @returns {Promise<Buffer>} rejects on a read error, or while another pipe is active
+   * @throws {TypeError} when passed a callback
+   */
+  get_data(options = {}) {
+    if (typeof options === 'function' || arguments.length > 1) {
+      throw new TypeError('get_data() takes no callback; await it')
     }
-    this.pipe(new GetDataStream(cb), options)
+    return new Promise((resolve, reject) => {
+      /** @type {Buffer[]} */
+      const chunks = []
+      const onError = (/** @type {Error} */ err) => reject(err)
+      const collector = new Writable({
+        write(chunk, _enc, done) {
+          chunks.push(chunk)
+          done()
+        },
+        final: (done) => {
+          this.removeListener('error', onError)
+          resolve(Buffer.concat(chunks))
+          done()
+        },
+      })
+      this.pipe(collector, options)
+      this.once('error', onError)
+    })
   }
 
+  /**
+   * @param {PipeOptions} [options]
+   * @returns {AsyncIterator<Buffer>}
+   */
   [Symbol.asyncIterator](options = {}) {
     const pass = new PassThrough()
     this.pipe(pass, options)
@@ -379,24 +455,8 @@ class MessageStream extends Stream {
   }
 }
 
-module.exports = MessageStream
+// CommonJS callers get the class itself, and read ChunkEmitter off it as in 2.x
+MessageStream.ChunkEmitter = ChunkEmitter
 
-class GetDataStream extends Writable {
-  constructor(cb) {
-    super()
-    this.cb = cb
-    this.chunks = []
-  }
-
-  _write(chunk, _enc, done) {
-    this.chunks.push(chunk)
-    done()
-  }
-
-  _final(done) {
-    this.cb(Buffer.concat(this.chunks))
-    done()
-  }
-}
-
-module.exports.ChunkEmitter = ChunkEmitter
+export default MessageStream
+export { MessageStream as 'module.exports', ChunkEmitter }
