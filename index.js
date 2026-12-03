@@ -72,6 +72,8 @@ class MessageStream extends Stream {
   #openPending = false
   #writePending = false
   #writeComplete = false
+  /** @type {Error | null} */
+  #writeError = null
   #wsEnded = false
   #endCalled = false
   #idxCount = 0
@@ -148,7 +150,8 @@ class MessageStream extends Stream {
 
   /**
    * Mark the end of the message.
-   * @returns {Promise<void>} resolves once all data is in memory or on disk
+   * @returns {Promise<void>} resolves once all data is in memory or on disk;
+   *   rejects if spooling to disk fails (also emitted as 'error')
    * @throws {TypeError} when passed a callback
    */
   add_line_end() {
@@ -157,13 +160,31 @@ class MessageStream extends Stream {
       throw new TypeError('add_line_end() takes no callback; await it')
     if (this.idx.body) this.idx.body.end = this.bytes_read
     this.#endCalled = true
-    /** @type {Promise<void>} */
-    const written = this.#writeComplete
-      ? Promise.resolve()
-      : new Promise((resolve) => this.once('_write_complete', resolve))
+    const written = this.#writeSettled()
+    // the failure is also emitted as 'error', so an un-awaited call mustn't
+    // become an unhandled rejection; awaiting callers still see it
+    written.catch(() => {})
     // Call _write() only if no new data was emitted
     if (!this.#writeCe?.end()) this.#write()
     return written
+  }
+
+  /** @returns {Promise<void>} */
+  #writeSettled() {
+    if (this.#writeComplete) return Promise.resolve()
+    if (this.#writeError) return Promise.reject(this.#writeError)
+    return new Promise((resolve, reject) => {
+      const onComplete = () => {
+        this.removeListener('_write_failed', onFailed)
+        resolve()
+      }
+      const onFailed = (/** @type {Error} */ err) => {
+        this.removeListener('_write_complete', onComplete)
+        reject(err)
+      }
+      this.once('_write_complete', onComplete)
+      this.once('_write_failed', onFailed)
+    })
   }
 
   #write(data) {
@@ -226,9 +247,12 @@ class MessageStream extends Stream {
         this.#fd = fd
         setImmediate(() => this.#write())
       })
-      this.#ws.on('error', (err) => {
+      this.#ws.on('error', (/** @type {NodeJS.ErrnoException} */ err) => {
         // destroy() fails an in-flight write with this
-        if (err.code !== 'ERR_STREAM_DESTROYED') this.emit('error', err)
+        if (err.code === 'ERR_STREAM_DESTROYED') return
+        this.#writeError ??= err
+        this.emit('_write_failed', err)
+        this.emit('error', err)
       })
     }
 
@@ -439,7 +463,8 @@ class MessageStream extends Stream {
           done()
         },
       })
-      this.pipe(collector, options)
+      // the collector is ours, so it always ends
+      this.pipe(collector, { ...options, end: true })
       this.once('error', onError)
     })
   }

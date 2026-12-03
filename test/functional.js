@@ -939,6 +939,32 @@ describe('MessageStream Functional Tests', () => {
     ms.destroy()
   })
 
+  it('add_line_end() rejects when the spool file cannot be opened', async () => {
+    const cfg = {
+      main: { spool_after: 10, spool_dir: path.join(TMP_DIR, 'missing') },
+    }
+    const ms = new MessageStream(cfg, 'test-spool-reject')
+    const errors = []
+    ms.on('error', (err) => errors.push(err.code))
+    ms.add_line('Header: 1\r\n')
+    ms.add_line('\r\n')
+    ms.add_line(`${'A'.repeat(100)}\r\n`)
+    await assert.rejects(ms.add_line_end(), { code: 'ENOENT' })
+    await assert.rejects(ms.add_line_end(), { code: 'ENOENT' })
+    assert.deepEqual(errors, ['ENOENT'])
+    assert.equal(ms.listenerCount('_write_complete'), 0)
+    assert.equal(ms.listenerCount('_write_failed'), 0)
+  })
+
+  it('get_data() settles when passed end: false', async () => {
+    const ms = new MessageStream({ main: {} }, 'test-get-data-end-false')
+    ms.add_line('Header: 1\r\n')
+    await ms.add_line_end()
+    const data = await ms.get_data({ end: false })
+    assert.equal(data.toString(), 'Header: 1\r\n')
+    assert.equal(ms.listenerCount('error'), 0)
+  })
+
   it('emits error if spool directory does not exist', async () => {
     const cfg = {
       main: {
