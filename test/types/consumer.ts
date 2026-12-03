@@ -20,6 +20,9 @@ const opts: PipeOptions = {
 const data: Buffer = await ms.get_data(opts)
 const dest: PassThrough = ms.pipe(new PassThrough(), { skip_headers: true })
 ms.unpipe()
+ms.pipe(new PassThrough(), null)
+ms.unpipe()
+const viaNull: Promise<Buffer> = ms.get_data(null)
 for await (const chunk of ms) {
   const b: Buffer = chunk
   void b
@@ -46,6 +49,7 @@ ms.get_data({ line_endings: '\r' })
 new MessageStream({})
 
 export type Unused = [
+  typeof viaNull,
   typeof data,
   typeof dest,
   typeof bodyStart,

@@ -303,7 +303,7 @@ class MessageStream extends Stream {
    * Replay the message to destination. One pipe at a time.
    * @template {NodeJS.WritableStream} T
    * @param {T} destination
-   * @param {PipeOptions} [options]
+   * @param {PipeOptions | null} [options]
    * @returns {T} destination
    * @throws {Error} while another pipe is active
    */
@@ -480,7 +480,7 @@ class MessageStream extends Stream {
   }
 
   /**
-   * @param {PipeOptions} [options]
+   * @param {PipeOptions | null} [options]
    * @returns {Promise<Buffer>} rejects on a read error, when unpipe() cancels it, or while another pipe is active
    * @throws {TypeError} when passed a callback
    */
@@ -520,7 +520,7 @@ class MessageStream extends Stream {
   }
 
   /**
-   * @param {PipeOptions} [options]
+   * @param {PipeOptions | null} [options]
    * @returns {AsyncIterableIterator<Buffer>}
    */
   [Symbol.asyncIterator](options = {}) {

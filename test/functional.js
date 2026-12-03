@@ -1287,6 +1287,9 @@ describe('MessageStream Functional Tests', () => {
       ms.pipe(dest, null)
     })
     assert.equal(Buffer.concat(chunks).toString(), 'Header: 1\r\n')
-    assert.equal((await ms.get_data()).toString(), 'Header: 1\r\n')
+    assert.equal((await ms.get_data(null)).toString(), 'Header: 1\r\n')
+    const chunks2 = []
+    for await (const c of ms[Symbol.asyncIterator](null)) chunks2.push(c)
+    assert.equal(Buffer.concat(chunks2).toString(), 'Header: 1\r\n')
   })
 })
