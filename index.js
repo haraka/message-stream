@@ -1,18 +1,41 @@
-'use strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { Stream, PassThrough, Writable } from 'node:stream'
 
-const fs = require('node:fs')
-const path = require('node:path')
-const { Stream, PassThrough, Writable } = require('node:stream')
+import ChunkEmitter from './lib/chunk-emitter.js'
+import HeaderSkipper from './lib/header-skipper.js'
+import LineTransformer from './lib/line-transformer.js'
 
-const ChunkEmitter = require('./lib/chunk-emitter')
-const HeaderSkipper = require('./lib/header-skipper')
-const LineTransformer = require('./lib/line-transformer')
+/**
+ * @typedef {object} MessageStreamConfig
+ * @property {{ spool_after?: number | string | null, spool_dir?: string }} [main]
+ *   spool_after: bytes to buffer before spooling to disk; -1 never spools; default 25 MiB.
+ *   spool_dir: default /tmp
+ */
+
+/**
+ * @typedef {object} PipeOptions
+ * @property {'\r\n' | '\n'} [line_endings] default '\r\n'
+ * @property {boolean} [dot_stuffed] default true: remove SMTP dot-stuffing
+ * @property {boolean} [dot_stuffing] legacy inverse of dot_stuffed
+ * @property {boolean} [ending_dot] append the SMTP terminating dot; keeps dot-stuffing
+ * @property {boolean} [clamd_style] ClamAV INSTREAM length framing
+ * @property {boolean} [skip_headers] emit the body only
+ * @property {boolean} [end] end the destination when done; default true
+ */
 
 const STATE = { HEADERS: 1, BODY: 2 }
 const MAX_IDX_KEYS = 1000
 
 const SPOOL_AFTER_DEFAULT = 25 * 1024 * 1024
 
+/** @param {string} what */
+const cancelled = (what) =>
+  Object.assign(new Error(`${what} cancelled by unpipe()`), {
+    code: 'ABORT_ERR',
+  })
+
+/** @param {unknown} raw */
 function resolveSpoolAfter(raw) {
   if (raw === undefined || raw === null) return SPOOL_AFTER_DEFAULT
   const n = typeof raw === 'number' ? raw : Number(raw)
@@ -27,18 +50,24 @@ function resolveSpoolAfter(raw) {
   return n
 }
 
+/**
+ * An SMTP message buffer: takes lines as they arrive, spools to disk past a
+ * size threshold, and replays the message to one consumer at a time.
+ */
 class MessageStream extends Stream {
-  // Public observable state
+  /** @type {string} */
   uuid
   bytes_read = 0
   state = STATE.HEADERS
   // null-prototype so attacker-controlled boundary names like `__proto__` or
   // `constructor` can't mutate Object.prototype via `idx[boundary] = ...`.
+  /** @type {Record<string, { start: number, end?: number }>} */
   idx = Object.create(null)
   spooling = false
   buffered = 0
   total_buffered = 0
   max_data_inflight = 0
+  /** @type {string[]} */
   headers
 
   // Private write-side state
@@ -49,9 +78,10 @@ class MessageStream extends Stream {
   #openPending = false
   #writePending = false
   #writeComplete = false
+  /** @type {Error | null} */
+  #writeError = null
   #wsEnded = false
   #endCalled = false
-  #endCallback = null
   #idxCount = 0
   #destroyed = false
 
@@ -59,12 +89,19 @@ class MessageStream extends Stream {
   #inPipe = false
   #currentSource = null
   #activeCleanup = null
+  // get_data() and the iterator settle their own promise on cancellation
+  #activeForwardsErrors = false
 
   // Config
   #bufferMax
   #spoolDir
   #filename
 
+  /**
+   * @param {MessageStreamConfig | null | undefined} cfg
+   * @param {string} id spool file name base: <spool_dir>/<id>.eml
+   * @param {string[]} [headers] emitted in place of the stored header block
+   */
   constructor(cfg = {}, id, headers) {
     super()
     if (!id) throw new Error('id required')
@@ -77,6 +114,7 @@ class MessageStream extends Stream {
 
   // ── Write side ────────────────────────────────────────────────────────────
 
+  /** @param {Buffer | string} line one line, with its line ending */
   add_line(line) {
     if (typeof line === 'string') line = Buffer.from(line)
 
@@ -118,12 +156,57 @@ class MessageStream extends Stream {
     this.#writeCe.fill(line)
   }
 
-  add_line_end(cb) {
+  /**
+   * @returns {Promise<void>} resolves once all data is in memory or on disk;
+   *   rejects if spooling to disk fails (also emitted as 'error', when listened for)
+   * @throws {TypeError} when passed a callback
+   */
+  add_line_end() {
+    // a callback would never be called, so fail loudly for callback-style callers
+    if (arguments.length)
+      throw new TypeError('add_line_end() takes no callback; await it')
     if (this.idx.body) this.idx.body.end = this.bytes_read
     this.#endCalled = true
-    if (typeof cb === 'function') this.#endCallback = cb
+    const written = this.#writeSettled()
+    // an un-awaited call mustn't crash the process with an unhandled
+    // rejection: the failure is also emitted as 'error' when listened for,
+    // and the next pipe(), get_data() or for await throws it
+    written.catch(() => {})
     // Call _write() only if no new data was emitted
     if (!this.#writeCe?.end()) this.#write()
+    return written
+  }
+
+  /** @param {Error} err */
+  #failWrite(err) {
+    this.#writeError ??= err
+    this.emit('_write_failed', err)
+  }
+
+  // add_line_end() rejects with write failures, so with no listener an
+  // emitted 'error' would only crash a caller that handled the rejection
+  /** @param {Error} err */
+  #emitWriteError(err) {
+    if (this.listenerCount('error')) this.emit('error', err)
+  }
+
+  /** @returns {Promise<void>} */
+  #writeSettled() {
+    // a failure is terminal, even if the write later finishes
+    if (this.#writeError) return Promise.reject(this.#writeError)
+    if (this.#writeComplete) return Promise.resolve()
+    return new Promise((resolve, reject) => {
+      const onComplete = () => {
+        this.removeListener('_write_failed', onFailed)
+        resolve()
+      }
+      const onFailed = (/** @type {Error} */ err) => {
+        this.removeListener('_write_complete', onComplete)
+        reject(err)
+      }
+      this.once('_write_complete', onComplete)
+      this.once('_write_failed', onFailed)
+    })
   }
 
   #write(data) {
@@ -141,18 +224,16 @@ class MessageStream extends Stream {
 
     if (this.#endCalled && (!this.spooling || !this.#queue.length)) {
       if (this.spooling && this.#ws && !this.#wsEnded) {
-        // SUNSET 2027 (node 20 exits LTS on 2026-04-18)
-        // see test: 'spool file is fully written before add_line_end callback fires'
         this.#wsEnded = true
-        this.#ws.end(() => {
-          this.#endCallback?.()
+        this.#ws.end((/** @type {Error | null | undefined} */ err) => {
+          // the 'error' handler records the failure and rejects add_line_end()
+          if (err) return
           if (!this.#writeComplete) {
             this.#writeComplete = true
             this.emit('_write_complete')
           }
         })
       } else if (!this.#wsEnded) {
-        this.#endCallback?.()
         if (!this.#writeComplete) {
           this.#writeComplete = true
           this.emit('_write_complete')
@@ -188,9 +269,12 @@ class MessageStream extends Stream {
         this.#fd = fd
         setImmediate(() => this.#write())
       })
-      this.#ws.on('error', (err) => {
-        // destroy() fails an in-flight write with this
-        if (err.code !== 'ERR_STREAM_DESTROYED') this.emit('error', err)
+      this.#ws.on('error', (/** @type {NodeJS.ErrnoException} */ err) => {
+        // destroy() fails an in-flight write with this, and has already
+        // failed the pending write for anything after it
+        if (err.code === 'ERR_STREAM_DESTROYED' || this.#destroyed) return
+        this.#failWrite(err)
+        this.#emitWriteError(err)
       })
     }
 
@@ -215,8 +299,18 @@ class MessageStream extends Stream {
 
   // ── Read side ─────────────────────────────────────────────────────────────
 
+  /**
+   * Replay the message to destination. One pipe at a time.
+   * @template {NodeJS.WritableStream} T
+   * @param {T} destination
+   * @param {PipeOptions | null} [options]
+   * @returns {T} destination
+   * @throws {Error} while another pipe is active
+   */
   pipe(destination, options = {}) {
+    options ??= {}
     if (this.#inPipe) throw new Error('Cannot pipe while currently piping')
+    if (this.#writeError) throw this.#writeError
 
     const lineEndings = options?.line_endings ?? '\r\n'
     const skipHeaders = !!options?.skip_headers
@@ -255,7 +349,9 @@ class MessageStream extends Stream {
       cleanedUp = true
       this.#inPipe = false
       this.#activeCleanup = null
+      this.#activeForwardsErrors = false
       if (doRead) this.removeListener('_write_complete', doRead)
+      this.removeListener('_write_failed', cleanup)
       destination.removeListener('error', cleanup)
       destination.removeListener('close', cleanup)
       // Destroy without an error to avoid spurious 'error' emissions.
@@ -334,15 +430,18 @@ class MessageStream extends Stream {
       doRead()
     } else {
       this.once('_write_complete', doRead)
+      // the failure is emitted as 'error' next; release the pipe first
+      this.once('_write_failed', cleanup)
     }
 
     return destination
   }
 
-  // Synchronously tear down the active pipe. Consumers should call this in
-  // error/timeout handlers before destroying the destination, since
-  // destination.destroy() emits 'close' on a later tick. No-op if idle.
-  // See haraka/message-stream#22.
+  /**
+   * Synchronously tear down the active pipe. Call it in error/timeout handlers
+   * before destroying the destination, since destination.destroy() emits
+   * 'close' on a later tick. No-op if idle. See haraka/message-stream#22.
+   */
   unpipe() {
     if (this.#activeCleanup) this.#activeCleanup()
   }
@@ -355,8 +454,24 @@ class MessageStream extends Stream {
     this.#currentSource?.resume()
   }
 
+  /** Removes the spool file. */
   destroy() {
     this.#destroyed = true
+    if (!this.#writeComplete && !this.#writeError) {
+      // the message is discarded, so its write can never complete
+      const err = Object.assign(
+        new Error('MessageStream destroyed before the write completed'),
+        {
+          code: 'ERR_STREAM_DESTROYED',
+        },
+      )
+      const cancel = this.#activeCleanup
+      const forwards = this.#activeForwardsErrors
+      cancel?.(err)
+      this.#failWrite(err)
+      // a plain pipe's destination is the caller's, so report it here instead
+      if (cancel && !forwards) this.#emitWriteError(err)
+    }
     if (this.#openPending || !this.#fd) return
     this.#fd = null
     // unlike fs.close(), the WriteStream waits for an in-flight write to finish
@@ -364,39 +479,75 @@ class MessageStream extends Stream {
     this.#ws.destroy()
   }
 
-  get_data(options, cb) {
-    if (arguments.length === 1) {
-      cb = options
-      options = {}
+  /**
+   * @param {PipeOptions | null} [options]
+   * @returns {Promise<Buffer>} rejects on a read error, when unpipe() cancels it, or while another pipe is active
+   * @throws {TypeError} when passed a callback
+   */
+  get_data(options = {}) {
+    if (typeof options === 'function' || arguments.length > 1) {
+      throw new TypeError('get_data() takes no callback; await it')
     }
-    this.pipe(new GetDataStream(cb), options)
+    return new Promise((resolve, reject) => {
+      /** @type {Buffer[]} */
+      const chunks = []
+      const onError = (/** @type {Error} */ err) => {
+        this.removeListener('error', onError)
+        reject(err)
+      }
+      const collector = new Writable({
+        write(chunk, _enc, done) {
+          chunks.push(chunk)
+          done()
+        },
+        final: (done) => {
+          this.removeListener('error', onError)
+          resolve(Buffer.concat(chunks))
+          done()
+        },
+      })
+      // the collector is ours, so it always ends
+      this.pipe(collector, { ...options, end: true })
+      this.once('error', onError)
+      // unpipe() tears the pipe down without ending the collector
+      const teardown = this.#activeCleanup
+      this.#activeCleanup = (/** @type {Error} */ err) => {
+        teardown?.()
+        onError(err ?? cancelled('get_data()'))
+      }
+      this.#activeForwardsErrors = true
+    })
   }
 
+  /**
+   * @param {PipeOptions | null} [options]
+   * @returns {AsyncIterableIterator<Buffer>}
+   */
   [Symbol.asyncIterator](options = {}) {
     const pass = new PassThrough()
-    this.pipe(pass, options)
+    // the iterator only listens from its first next(); until then an error
+    // would be unhandled. It still sees the error through pass.errored.
+    pass.on('error', () => {})
+    this.pipe(pass, { ...options, end: true })
+    // the iterator is the only consumer, so it gets read errors and cancellation
+    const onError = (/** @type {Error} */ err) => pass.destroy(err)
+    this.once('error', onError)
+    // once its pipe has written everything, later pipes' errors aren't this iterator's
+    const release = () => this.removeListener('error', onError)
+    pass.once('finish', release)
+    pass.once('close', release)
+    const teardown = this.#activeCleanup
+    this.#activeCleanup = (/** @type {Error} */ err) => {
+      teardown?.()
+      pass.destroy(err ?? cancelled('iteration'))
+    }
+    this.#activeForwardsErrors = true
     return pass[Symbol.asyncIterator]()
   }
 }
 
-module.exports = MessageStream
+// CommonJS callers get the class itself, and read ChunkEmitter off it as in 2.x
+MessageStream.ChunkEmitter = ChunkEmitter
 
-class GetDataStream extends Writable {
-  constructor(cb) {
-    super()
-    this.cb = cb
-    this.chunks = []
-  }
-
-  _write(chunk, _enc, done) {
-    this.chunks.push(chunk)
-    done()
-  }
-
-  _final(done) {
-    this.cb(Buffer.concat(this.chunks))
-    done()
-  }
-}
-
-module.exports.ChunkEmitter = ChunkEmitter
+export default MessageStream
+export { MessageStream as 'module.exports', ChunkEmitter }

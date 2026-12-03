@@ -2,7 +2,7 @@
 [![Qlty][clim-img]][clim-url]
 [![Test Coverage][cov-img]][cov-url]
 
-# haraka-message-stream
+# @haraka/message-stream
 
 A dual-mode message buffer for SMTP: accepts lines as they arrive from the wire, spools to disk when a size threshold is exceeded, and replays the message to one or more downstream consumers via a standard stream pipeline.
 
@@ -14,10 +14,12 @@ A dual-mode message buffer for SMTP: accepts lines as they arrive from the wire,
 ## Construction
 
 ```js
-const MessageStream = require('haraka-message-stream')
+import MessageStream from '@haraka/message-stream'
 
 const ms = new MessageStream(cfg, uuid, headers)
 ```
+
+The package is ESM and requires Node 24+. CommonJS code can still `require('@haraka/message-stream')`, which returns the class.
 
 | Parameter | Type       | Description                                                                                                                                     |
 | --------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -35,12 +37,10 @@ ms.add_line('To: rcpt@example.com\r\n')
 ms.add_line('\r\n') // end-of-headers blank line
 ms.add_line('Hello, world.\r\n')
 
-ms.add_line_end(() => {
-  // writing is complete; safe to start reading
-})
+await ms.add_line_end() // writing is complete; safe to start reading
 ```
 
-`add_line_end(cb)` is optional — the callback fires once all data has been flushed to memory or disk.
+`add_line_end()` returns a promise that resolves once all data is in memory or on disk. It takes no callback.
 
 ## Reading
 
@@ -49,7 +49,7 @@ ms.add_line_end(() => {
 Replays the stored message to any writable stream. Can be called sequentially (not concurrently).
 
 ```js
-const { createWriteStream } = require('fs')
+import { createWriteStream } from 'node:fs'
 
 ms.pipe(createWriteStream('/tmp/out.eml'))
 ```
@@ -63,7 +63,6 @@ ms.pipe(createWriteStream('/tmp/out.eml'))
 | `ending_dot`   | `boolean`          | `false`  | Append `.\r\n` (or `.\n`) after the last body line — required when forwarding over SMTP. Forces stored dot-stuffing to be preserved on the wire (overrides `dot_stuffed`).       |
 | `clamd_style`  | `boolean`          | `false`  | Prefix each chunk with a 4-byte big-endian length; append a 4-byte zero terminator. Used with ClamAV's INSTREAM protocol.                                                        |
 | `skip_headers` | `boolean`          | `false`  | Omit the header block from output (emit body only).                                                                                                                              |
-| `buffer_size`  | `number`           | `65536`  | Internal read chunk size in bytes.                                                                                                                                               |
 
 ```js
 // Forward message over SMTP — preserve dot-stuffing, add terminating dot
@@ -99,17 +98,15 @@ ms.pipe(socket)
 
 The library also installs prepended `'error'` / `'close'` listeners on the destination as a safety net, but consumers that synchronously start a new pipe must call `unpipe()` explicitly. See [haraka/message-stream#22](https://github.com/haraka/message-stream/issues/22).
 
-### `get_data([options,] callback)` — collect into a Buffer
+### `get_data([options])` — collect into a Buffer
+
+Returns a promise of the whole message. It rejects on a read error, or while another pipe is active.
 
 ```js
-ms.get_data((buf) => {
-  console.log(buf.toString())
-})
+const buf = await ms.get_data()
 
 // with pipe options
-ms.get_data({ line_endings: '\n', dot_stuffed: true }, (buf) => {
-  process(buf)
-})
+const unix = await ms.get_data({ line_endings: '\n', dot_stuffed: true })
 ```
 
 ### `for await...of` — modern async iterator
@@ -149,12 +146,11 @@ const cfg = {
 
 const ms = new MessageStream(cfg, transaction.uuid)
 // ... write lines ...
-ms.add_line_end(async () => {
-  for await (const chunk of ms) {
-    await forward(chunk)
-  }
-  ms.destroy() // close fd and remove spool file
-})
+await ms.add_line_end()
+for await (const chunk of ms) {
+  await forward(chunk)
+}
+ms.destroy() // close fd and remove spool file
 ```
 
 ## Flow control
@@ -186,12 +182,12 @@ destination
 `ChunkEmitter` is still exported for write-side batching used by `add_line`.
 
 ```js
-const { ChunkEmitter } = require('haraka-message-stream')
+import { ChunkEmitter } from '@haraka/message-stream'
 ```
 
 ## Error handling
 
-Errors from disk I/O (spool open, write drain, read) are emitted on the `MessageStream` instance.
+Spool write failures (open, write, flush) reject `add_line_end()`, and are also emitted as `'error'` when the stream has an `'error'` listener. Read errors reject `get_data()` and end a `for await` loop; with `pipe()`, they're emitted as `'error'`. `destroy()` before the write completes reports a cancelled `pipe()` as an `ERR_STREAM_DESTROYED` `'error'`.
 
 ```js
 ms.on('error', (err) => {
