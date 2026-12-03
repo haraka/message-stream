@@ -187,7 +187,7 @@ import { ChunkEmitter } from '@haraka/message-stream'
 
 ## Error handling
 
-Errors from disk I/O (spool open, write drain, read) are emitted on the `MessageStream` instance.
+Spool write failures (open, write, flush) reject `add_line_end()`, and are also emitted as `'error'` when the stream has an `'error'` listener. Read errors reject `get_data()` and end a `for await` loop; with `pipe()`, they're emitted as `'error'`. `destroy()` before the write completes reports a cancelled `pipe()` as an `ERR_STREAM_DESTROYED` `'error'`.
 
 ```js
 ms.on('error', (err) => {

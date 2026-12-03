@@ -6,6 +6,10 @@ import path from 'node:path'
 import { ChunkEmitter } from '../index.js'
 
 describe('chunk-emitter', function () {
+  it('end(cb) throws a TypeError', () => {
+    assert.throws(() => new ChunkEmitter().end(() => {}), TypeError)
+  })
+
   it('emits all unbuffered bytes', async () => {
     const msgPath = path.join(
       import.meta.dirname,

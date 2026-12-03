@@ -89,6 +89,8 @@ class MessageStream extends Stream {
   #inPipe = false
   #currentSource = null
   #activeCleanup = null
+  // get_data() and the iterator settle their own promise on cancellation
+  #activeForwardsErrors = false
 
   // Config
   #bufferMax
@@ -155,9 +157,8 @@ class MessageStream extends Stream {
   }
 
   /**
-   * Mark the end of the message.
    * @returns {Promise<void>} resolves once all data is in memory or on disk;
-   *   rejects if spooling to disk fails (also emitted as 'error')
+   *   rejects if spooling to disk fails (also emitted as 'error', when listened for)
    * @throws {TypeError} when passed a callback
    */
   add_line_end() {
@@ -167,8 +168,9 @@ class MessageStream extends Stream {
     if (this.idx.body) this.idx.body.end = this.bytes_read
     this.#endCalled = true
     const written = this.#writeSettled()
-    // the failure is also emitted as 'error', so an un-awaited call mustn't
-    // become an unhandled rejection; awaiting callers still see it
+    // an un-awaited call mustn't crash the process with an unhandled
+    // rejection: the failure is also emitted as 'error' when listened for,
+    // and the next pipe(), get_data() or for await throws it
     written.catch(() => {})
     // Call _write() only if no new data was emitted
     if (!this.#writeCe?.end()) this.#write()
@@ -179,6 +181,13 @@ class MessageStream extends Stream {
   #failWrite(err) {
     this.#writeError ??= err
     this.emit('_write_failed', err)
+  }
+
+  // add_line_end() rejects with write failures, so with no listener an
+  // emitted 'error' would only crash a caller that handled the rejection
+  /** @param {Error} err */
+  #emitWriteError(err) {
+    if (this.listenerCount('error')) this.emit('error', err)
   }
 
   /** @returns {Promise<void>} */
@@ -215,8 +224,6 @@ class MessageStream extends Stream {
 
     if (this.#endCalled && (!this.spooling || !this.#queue.length)) {
       if (this.spooling && this.#ws && !this.#wsEnded) {
-        // SUNSET 2027 (node 20 exits LTS on 2026-04-18)
-        // see test: 'spool file is fully written before add_line_end callback fires'
         this.#wsEnded = true
         this.#ws.end((/** @type {Error | null | undefined} */ err) => {
           // the 'error' handler records the failure and rejects add_line_end()
@@ -267,7 +274,7 @@ class MessageStream extends Stream {
         // failed the pending write for anything after it
         if (err.code === 'ERR_STREAM_DESTROYED' || this.#destroyed) return
         this.#failWrite(err)
-        this.emit('error', err)
+        this.#emitWriteError(err)
       })
     }
 
@@ -301,6 +308,7 @@ class MessageStream extends Stream {
    * @throws {Error} while another pipe is active
    */
   pipe(destination, options = {}) {
+    options ??= {}
     if (this.#inPipe) throw new Error('Cannot pipe while currently piping')
     if (this.#writeError) throw this.#writeError
 
@@ -341,6 +349,7 @@ class MessageStream extends Stream {
       cleanedUp = true
       this.#inPipe = false
       this.#activeCleanup = null
+      this.#activeForwardsErrors = false
       if (doRead) this.removeListener('_write_complete', doRead)
       this.removeListener('_write_failed', cleanup)
       destination.removeListener('error', cleanup)
@@ -437,17 +446,15 @@ class MessageStream extends Stream {
     if (this.#activeCleanup) this.#activeCleanup()
   }
 
-  /** Pause the active pipe's source. */
   pause() {
     this.#currentSource?.pause()
   }
 
-  /** Resume the active pipe's source. */
   resume() {
     this.#currentSource?.resume()
   }
 
-  /** Close the spool file and remove it. */
+  /** Removes the spool file. */
   destroy() {
     this.#destroyed = true
     if (!this.#writeComplete && !this.#writeError) {
@@ -458,8 +465,12 @@ class MessageStream extends Stream {
           code: 'ERR_STREAM_DESTROYED',
         },
       )
-      this.#activeCleanup?.(err)
+      const cancel = this.#activeCleanup
+      const forwards = this.#activeForwardsErrors
+      cancel?.(err)
       this.#failWrite(err)
+      // a plain pipe's destination is the caller's, so report it here instead
+      if (cancel && !forwards) this.#emitWriteError(err)
     }
     if (this.#openPending || !this.#fd) return
     this.#fd = null
@@ -469,7 +480,6 @@ class MessageStream extends Stream {
   }
 
   /**
-   * Collect the message into a Buffer.
    * @param {PipeOptions} [options]
    * @returns {Promise<Buffer>} rejects on a read error, when unpipe() cancels it, or while another pipe is active
    * @throws {TypeError} when passed a callback
@@ -505,6 +515,7 @@ class MessageStream extends Stream {
         teardown?.()
         onError(err ?? cancelled('get_data()'))
       }
+      this.#activeForwardsErrors = true
     })
   }
 
@@ -530,6 +541,7 @@ class MessageStream extends Stream {
       teardown?.()
       pass.destroy(err ?? cancelled('iteration'))
     }
+    this.#activeForwardsErrors = true
     return pass[Symbol.asyncIterator]()
   }
 }

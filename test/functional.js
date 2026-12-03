@@ -302,10 +302,9 @@ describe('MessageStream Functional Tests', () => {
     ms.destroy()
   })
 
-  it('spool file is fully written before add_line_end callback fires', async () => {
-    // Regression: on Node v20, #endCallback fired when the in-memory queue was
-    // drained but before the fs.WriteStream had flushed to disk.  Reading the
-    // spool file synchronously right after the callback exposes the race.
+  it('spool file is fully written before add_line_end() resolves', async () => {
+    // Reading the spool file synchronously right after add_line_end() resolves
+    // exposes a resolve that comes before the WriteStream flushed.
     const cfg = {
       main: {
         spool_after: 10, // tiny threshold so every line triggers spooling
@@ -321,25 +320,24 @@ describe('MessageStream Functional Tests', () => {
     ms.add_line('Line 1\r\n')
     ms.add_line('Line 2\r\n')
 
-    // The callback must fire only after all data is durably on disk
     await ms.add_line_end()
 
     assert.strictEqual(ms.spooling, true, 'Should be spooling')
 
-    // Synchronous read: if the callback fired before the WriteStream flushed,
+    // Synchronous read: if add_line_end() resolved before the WriteStream flushed,
     // this will see an empty or truncated file and the assertions will fail.
     const spoolContent = fs.readFileSync(spoolFile, 'utf8')
     assert.ok(
       spoolContent.includes('Header: 1'),
-      'Spool file must contain headers when callback fires',
+      'Spool file must contain headers when add_line_end() resolves',
     )
     assert.ok(
       spoolContent.includes('Line 1'),
-      'Spool file must contain Line 1 when callback fires',
+      'Spool file must contain Line 1 when add_line_end() resolves',
     )
     assert.ok(
       spoolContent.includes('Line 2'),
-      'Spool file must contain Line 2 when callback fires',
+      'Spool file must contain Line 2 when add_line_end() resolves',
     )
 
     ms.destroy()
@@ -1251,5 +1249,44 @@ describe('MessageStream Functional Tests', () => {
 
     await assert.rejects(ms.get_data(), { code: 'ENOENT' })
     assert.equal(ms.listenerCount('error'), 0)
+  })
+
+  it('an awaited spool failure with no error listener is not uncaught', async () => {
+    const cfg = {
+      main: { spool_after: 10, spool_dir: path.join(TMP_DIR, 'missing') },
+    }
+    const ms = new MessageStream(cfg, 'test-no-listener')
+    ms.add_line('Header: 1\r\n')
+    ms.add_line(`${'A'.repeat(100)}\r\n`)
+    await assert.rejects(ms.add_line_end(), { code: 'ENOENT' })
+    await new Promise((r) => setTimeout(r, 50))
+  })
+
+  it('destroy() reports a cancelled plain pipe as an error', async () => {
+    const ms = new MessageStream({ main: {} }, 'test-destroy-plain-pipe')
+    const errors = []
+    ms.on('error', (err) => errors.push(err.code))
+    ms.add_line('Header: 1\r\n')
+    ms.pipe(new stream.PassThrough())
+    ms.destroy()
+    assert.deepEqual(errors, ['ERR_STREAM_DESTROYED'])
+    assert.throws(() => ms.pipe(new stream.PassThrough()), {
+      code: 'ERR_STREAM_DESTROYED',
+    })
+  })
+
+  it('pipe() accepts null options', async () => {
+    const ms = new MessageStream({ main: {} }, 'test-null-options')
+    ms.add_line('Header: 1\r\n')
+    await ms.add_line_end()
+    const dest = new stream.PassThrough()
+    const chunks = []
+    dest.on('data', (c) => chunks.push(c))
+    await new Promise((resolve) => {
+      dest.on('end', resolve)
+      ms.pipe(dest, null)
+    })
+    assert.equal(Buffer.concat(chunks).toString(), 'Header: 1\r\n')
+    assert.equal((await ms.get_data()).toString(), 'Header: 1\r\n')
   })
 })

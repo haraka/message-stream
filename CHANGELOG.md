@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - change(ChunkEmitter): end() takes no callback
 - feat: .d.ts generated from JSDoc
 - doc(README): show the ESM import
-- doc(README): drop buffer_size, unused since 2.0
+- doc(README): drop buffer_size
 
 ### [2.0.10] - 2026-11-11
 
