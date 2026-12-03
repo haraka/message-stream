@@ -1021,6 +1021,27 @@ describe('MessageStream Functional Tests', () => {
     assert.equal(fs.existsSync(path.join(TMP_DIR, `${id}.eml`)), false)
   })
 
+  it('destroy() rejects a get_data() waiting on an in-memory message', async () => {
+    const ms = new MessageStream({ main: {} }, 'test-destroy-in-memory')
+    ms.add_line('Header: 1\r\n')
+    const pending = ms.get_data()
+    ms.destroy()
+    await assert.rejects(pending, { code: 'ERR_STREAM_DESTROYED' })
+    assert.equal(ms.listenerCount('error'), 0)
+    assert.equal(ms.listenerCount('_write_complete'), 0)
+  })
+
+  it('destroy() ends a for await waiting on an in-memory message', async () => {
+    const ms = new MessageStream({ main: {} }, 'test-destroy-iter')
+    ms.add_line('Header: 1\r\n')
+    const iterating = (async () => {
+      for await (const chunk of ms) assert.ok(chunk)
+    })()
+    ms.destroy()
+    await assert.rejects(iterating, { code: 'ERR_STREAM_DESTROYED' })
+    assert.equal(ms.listenerCount('error'), 0)
+  })
+
   it('a spool error after destroy() is not emitted', async () => {
     const cfg = {
       main: { spool_after: 10, spool_dir: path.join(TMP_DIR, 'missing') },

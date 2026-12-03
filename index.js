@@ -449,16 +449,16 @@ class MessageStream extends Stream {
   /** Close the spool file and remove it. */
   destroy() {
     this.#destroyed = true
-    if (this.spooling && !this.#writeComplete && !this.#writeError) {
-      // the spooled data is gone, so the write can never complete
-      this.#failWrite(
-        Object.assign(
-          new Error('MessageStream destroyed before the spool was written'),
-          {
-            code: 'ERR_STREAM_DESTROYED',
-          },
-        ),
+    if (!this.#writeComplete && !this.#writeError) {
+      // the message is discarded, so its write can never complete
+      const err = Object.assign(
+        new Error('MessageStream destroyed before the write completed'),
+        {
+          code: 'ERR_STREAM_DESTROYED',
+        },
       )
+      this.#activeCleanup?.(err)
+      this.#failWrite(err)
     }
     if (this.#openPending || !this.#fd) return
     this.#fd = null
@@ -500,16 +500,16 @@ class MessageStream extends Stream {
       this.once('error', onError)
       // unpipe() tears the pipe down without ending the collector
       const teardown = this.#activeCleanup
-      this.#activeCleanup = () => {
+      this.#activeCleanup = (/** @type {Error} */ err) => {
         teardown?.()
-        onError(cancelled('get_data()'))
+        onError(err ?? cancelled('get_data()'))
       }
     })
   }
 
   /**
    * @param {PipeOptions} [options]
-   * @returns {AsyncIterator<Buffer>}
+   * @returns {AsyncIterableIterator<Buffer>}
    */
   [Symbol.asyncIterator](options = {}) {
     const pass = new PassThrough()
@@ -519,9 +519,9 @@ class MessageStream extends Stream {
     this.once('error', onError)
     pass.once('close', () => this.removeListener('error', onError))
     const teardown = this.#activeCleanup
-    this.#activeCleanup = () => {
+    this.#activeCleanup = (/** @type {Error} */ err) => {
       teardown?.()
-      pass.destroy(cancelled('iteration'))
+      pass.destroy(err ?? cancelled('iteration'))
     }
     return pass[Symbol.asyncIterator]()
   }

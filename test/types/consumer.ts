@@ -24,6 +24,10 @@ for await (const chunk of ms) {
   const b: Buffer = chunk
   void b
 }
+for await (const chunk of ms[Symbol.asyncIterator]({ line_endings: '\n' })) {
+  const b: Buffer = chunk
+  void b
+}
 const bodyStart: number = ms.idx.body.start
 ms.destroy()
 
