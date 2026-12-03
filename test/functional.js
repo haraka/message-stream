@@ -1002,6 +1002,25 @@ describe('MessageStream Functional Tests', () => {
     assert.throws(() => ms.pipe(new stream.PassThrough()), { code: 'ENOENT' })
   })
 
+  it('destroy() during the spool open rejects add_line_end()', async () => {
+    const cfg = { main: { spool_after: 10, spool_dir: TMP_DIR } }
+    const id = 'test-destroy-during-open'
+    const ms = new MessageStream(cfg, id)
+    ms.add_line('Header: 1\r\n')
+    ms.add_line('\r\n')
+    ms.add_line(`${'A'.repeat(100)}\r\n`)
+    const ended = ms.add_line_end()
+    ms.destroy()
+    await assert.rejects(ended, { code: 'ERR_STREAM_DESTROYED' })
+    await assert.rejects(ms.add_line_end(), { code: 'ERR_STREAM_DESTROYED' })
+    await assert.rejects(ms.get_data(), { code: 'ERR_STREAM_DESTROYED' })
+    assert.equal(ms.listenerCount('_write_complete'), 0)
+    assert.equal(ms.listenerCount('_write_failed'), 0)
+    assert.ok(
+      await waitUntil(() => !fs.existsSync(path.join(TMP_DIR, `${id}.eml`))),
+    )
+  })
+
   it('get_data() settles when passed end: false', async () => {
     const ms = new MessageStream({ main: {} }, 'test-get-data-end-false')
     ms.add_line('Header: 1\r\n')

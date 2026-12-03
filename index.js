@@ -169,6 +169,12 @@ class MessageStream extends Stream {
     return written
   }
 
+  /** @param {Error} err */
+  #failWrite(err) {
+    this.#writeError ??= err
+    this.emit('_write_failed', err)
+  }
+
   /** @returns {Promise<void>} */
   #writeSettled() {
     if (this.#writeComplete) return Promise.resolve()
@@ -252,8 +258,7 @@ class MessageStream extends Stream {
       this.#ws.on('error', (/** @type {NodeJS.ErrnoException} */ err) => {
         // destroy() fails an in-flight write with this
         if (err.code === 'ERR_STREAM_DESTROYED') return
-        this.#writeError ??= err
-        this.emit('_write_failed', err)
+        this.#failWrite(err)
         this.emit('error', err)
       })
     }
@@ -437,6 +442,17 @@ class MessageStream extends Stream {
   /** Close the spool file and remove it. */
   destroy() {
     this.#destroyed = true
+    if (this.spooling && !this.#writeComplete && !this.#writeError) {
+      // the spooled data is gone, so the write can never complete
+      this.#failWrite(
+        Object.assign(
+          new Error('MessageStream destroyed before the spool was written'),
+          {
+            code: 'ERR_STREAM_DESTROYED',
+          },
+        ),
+      )
+    }
     if (this.#openPending || !this.#fd) return
     this.#fd = null
     // unlike fs.close(), the WriteStream waits for an in-flight write to finish
