@@ -1031,6 +1031,14 @@ describe('MessageStream Functional Tests', () => {
     assert.equal(ms.listenerCount('_write_complete'), 0)
   })
 
+  it('add_line_end() keeps rejecting on a destroyed in-memory message', async () => {
+    const ms = new MessageStream({ main: {} }, 'test-destroy-in-memory-end')
+    ms.add_line('Header: 1\r\n')
+    ms.destroy()
+    await assert.rejects(ms.add_line_end(), { code: 'ERR_STREAM_DESTROYED' })
+    await assert.rejects(ms.add_line_end(), { code: 'ERR_STREAM_DESTROYED' })
+  })
+
   it('destroy() ends a for await waiting on an in-memory message', async () => {
     const ms = new MessageStream({ main: {} }, 'test-destroy-iter')
     ms.add_line('Header: 1\r\n')

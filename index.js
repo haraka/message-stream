@@ -183,8 +183,9 @@ class MessageStream extends Stream {
 
   /** @returns {Promise<void>} */
   #writeSettled() {
-    if (this.#writeComplete) return Promise.resolve()
+    // a failure is terminal, even if the write later finishes
     if (this.#writeError) return Promise.reject(this.#writeError)
+    if (this.#writeComplete) return Promise.resolve()
     return new Promise((resolve, reject) => {
       const onComplete = () => {
         this.removeListener('_write_failed', onFailed)
