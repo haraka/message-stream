@@ -521,7 +521,10 @@ class MessageStream extends Stream {
     // the iterator is the only consumer, so it gets read errors and cancellation
     const onError = (/** @type {Error} */ err) => pass.destroy(err)
     this.once('error', onError)
-    pass.once('close', () => this.removeListener('error', onError))
+    // once its pipe has written everything, later pipes' errors aren't this iterator's
+    const release = () => this.removeListener('error', onError)
+    pass.once('finish', release)
+    pass.once('close', release)
     const teardown = this.#activeCleanup
     this.#activeCleanup = (/** @type {Error} */ err) => {
       teardown?.()

@@ -1048,6 +1048,20 @@ describe('MessageStream Functional Tests', () => {
     await assert.rejects(iterator.next(), { code: 'ERR_STREAM_DESTROYED' })
   })
 
+  it("a later pipe's error doesn't destroy a finished iterator", async () => {
+    const ms = new MessageStream({ main: {} }, 'test-iter-later-error')
+    ms.on('error', () => {})
+    ms.add_line('Header: 1\r\n')
+    await ms.add_line_end()
+    const iterator = ms[Symbol.asyncIterator]()
+    await new Promise((r) => setImmediate(r))
+    ms.emit('error', new Error('a later pipe failed'))
+    const chunks = []
+    for await (const chunk of { [Symbol.asyncIterator]: () => iterator })
+      chunks.push(chunk)
+    assert.equal(Buffer.concat(chunks).toString(), 'Header: 1\r\n')
+  })
+
   it('destroy() ends a for await waiting on an in-memory message', async () => {
     const ms = new MessageStream({ main: {} }, 'test-destroy-iter')
     ms.add_line('Header: 1\r\n')
