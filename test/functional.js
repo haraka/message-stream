@@ -956,6 +956,52 @@ describe('MessageStream Functional Tests', () => {
     assert.equal(ms.listenerCount('_write_failed'), 0)
   })
 
+  it('add_line_end() keeps rejecting after a failed spool write', async () => {
+    const cfg = { main: { spool_after: 10, spool_dir: TMP_DIR } }
+    const ms = new MessageStream(cfg, 'test-spool-enospc')
+    ms.on('error', () => {})
+    const orig = fs.createWriteStream
+    fs.createWriteStream = (...args) => {
+      const ws = orig(...args)
+      // async, like a real disk: the write is still in flight when end() is called
+      ws._write = (_chunk, _enc, cb) =>
+        setImmediate(() =>
+          cb(Object.assign(new Error('no space'), { code: 'ENOSPC' })),
+        )
+      return ws
+    }
+    try {
+      ms.add_line('Header: 1\r\n')
+      ms.add_line('\r\n')
+      ms.add_line(`${'A'.repeat(100)}\r\n`)
+      await assert.rejects(ms.add_line_end(), { code: 'ENOSPC' })
+      await new Promise((r) => setTimeout(r, 20))
+      await assert.rejects(ms.add_line_end(), { code: 'ENOSPC' })
+    } finally {
+      fs.createWriteStream = orig
+      ms.destroy()
+    }
+  })
+
+  it('a pipe waiting on a failed spool is released, and get_data() rejects', async () => {
+    const cfg = {
+      main: { spool_after: 10, spool_dir: path.join(TMP_DIR, 'missing') },
+    }
+    const ms = new MessageStream(cfg, 'test-spool-pipe-release')
+    ms.add_line('Header: 1\r\n')
+    ms.add_line('\r\n')
+    ms.add_line(`${'A'.repeat(100)}\r\n`)
+    const pending = ms.get_data()
+    // the buffered lines reach the spool, and fail to open it, on add_line_end()
+    const ended = ms.add_line_end()
+    await assert.rejects(pending, { code: 'ENOENT' })
+    await assert.rejects(ended, { code: 'ENOENT' })
+    assert.equal(ms.listenerCount('_write_complete'), 0)
+    assert.equal(ms.listenerCount('_write_failed'), 0)
+    await assert.rejects(ms.get_data(), { code: 'ENOENT' })
+    assert.throws(() => ms.pipe(new stream.PassThrough()), { code: 'ENOENT' })
+  })
+
   it('get_data() settles when passed end: false', async () => {
     const ms = new MessageStream({ main: {} }, 'test-get-data-end-false')
     ms.add_line('Header: 1\r\n')

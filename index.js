@@ -205,7 +205,9 @@ class MessageStream extends Stream {
         // SUNSET 2027 (node 20 exits LTS on 2026-04-18)
         // see test: 'spool file is fully written before add_line_end callback fires'
         this.#wsEnded = true
-        this.#ws.end(() => {
+        this.#ws.end((/** @type {Error | null | undefined} */ err) => {
+          // the 'error' handler records the failure and rejects add_line_end()
+          if (err) return
           if (!this.#writeComplete) {
             this.#writeComplete = true
             this.emit('_write_complete')
@@ -287,6 +289,7 @@ class MessageStream extends Stream {
    */
   pipe(destination, options = {}) {
     if (this.#inPipe) throw new Error('Cannot pipe while currently piping')
+    if (this.#writeError) throw this.#writeError
 
     const lineEndings = options?.line_endings ?? '\r\n'
     const skipHeaders = !!options?.skip_headers
@@ -326,6 +329,7 @@ class MessageStream extends Stream {
       this.#inPipe = false
       this.#activeCleanup = null
       if (doRead) this.removeListener('_write_complete', doRead)
+      this.removeListener('_write_failed', cleanup)
       destination.removeListener('error', cleanup)
       destination.removeListener('close', cleanup)
       // Destroy without an error to avoid spurious 'error' emissions.
@@ -404,6 +408,8 @@ class MessageStream extends Stream {
       doRead()
     } else {
       this.once('_write_complete', doRead)
+      // the failure is emitted as 'error' next; release the pipe first
+      this.once('_write_failed', cleanup)
     }
 
     return destination
