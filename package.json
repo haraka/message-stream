@@ -42,7 +42,7 @@
   },
   "homepage": "https://github.com/haraka/message-stream#readme",
   "devDependencies": {
-    "@haraka/eslint-config": "^3.0.0",
+    "@haraka/eslint-config": "^3.0.1",
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
   },
