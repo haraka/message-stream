@@ -1,6 +1,6 @@
 {
   "name": "@haraka/message-stream",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Haraka email message stream",
   "main": "./index.js",
   "files": [
