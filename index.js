@@ -326,9 +326,9 @@ class MessageStream extends Stream {
       : (options?.dot_stuffed ??
         (options?.dot_stuffing !== undefined ? !options.dot_stuffing : true))
 
-    const stuffHeaders = dotStuffed || endingDot
-    const dotStuff = (str) =>
-      stuffHeaders ? str.replace(/(^|\n)\./g, '$1..') : str
+    // Constructor headers are unstuffed; give them the stored lines' wire form,
+    // which the transformer unstuffs again when dotStuffed.
+    const dotStuff = (str) => str.replace(/(^|\n)\./g, '$1..')
 
     const transformer = new LineTransformer({
       lineEndings,
