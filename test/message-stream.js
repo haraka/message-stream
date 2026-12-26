@@ -152,14 +152,27 @@ describe('constructor-header dot-stuffing', function () {
     assert.match(out, /^Subject: hello\r\n/m)
   })
 
-  it('preserves the logical form for a non-relay preserve sink', async () => {
+  // GHSA-w76j-pcc2-6549: Haraka's outbound queue file is sent as is, so an
+  // unstuffed '.From:' reaches the next hop as a 'From:' no plugin saw.
+  it('stuffs headers when dot-stuffing is preserved without an ending dot', async () => {
     const out = await getOutputFromCtorHeaders(
-      DOT_HEADERS,
+      ['From: a@b.com\n', '.From: x@y.com\n', 'Subject: x\n', '.\n'],
+      ['..body\r\n'],
+      PRESERVE,
+    )
+    assert.equal(
+      out,
+      'From: a@b.com\r\n..From: x@y.com\r\nSubject: x\r\n..\r\n\r\n..body\r\n',
+    )
+  })
+
+  it('stuffs every line of a multi-line header', async () => {
+    const out = await getOutputFromCtorHeaders(
+      ['X-A: 1\n.b: 2\n'],
       ['body\r\n'],
       PRESERVE,
     )
-    assert.match(out, /^\.\r\n/m)
-    assert.doesNotMatch(out, /^\.\.\r\n/m)
+    assert.equal(out, 'X-A: 1\r\n..b: 2\r\n\r\nbody\r\n')
   })
 
   it('emits the logical lone-dot header for local delivery', async () => {
