@@ -1,9 +1,8 @@
-<!-- agents-version: 3 -->
+<!-- agents-version: 4 -->
 
 # AGENTS.md
 
-Shared instructions for every coding agent in this repo. The tool-specific files
-(`CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`) defer to this one.
+Shared instructions for every coding agent in this repo.
 If a package-level instruction file exists, it is authoritative for that package.
 
 ## Repository model
@@ -32,6 +31,8 @@ If a package-level instruction file exists, it is authoritative for that package
 - No trailers on commit messages or PR bodies.
 - When asked to generate a PR:
   - keep it succinct, terse, and DRY
+  - describe the changes in the PR, not the journey to them
+  - when the PR changes, update its body; don't narrate follow-ups in comments
   - Post a link to it in the console
 - Document changes relative to main in CHANGELOG.md
   - one clear concise entry per change, < 50 chars

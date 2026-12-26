@@ -4,6 +4,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+### [2.0.11] - 2026-12-26
+
+- fix(security): dot-stuff headers for the queue
+
 ### [2.0.10] - 2026-11-11
 
 - fix: emit a spool read error once
@@ -162,3 +166,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 [2.0.8]: https://github.com/haraka/message-stream/releases/tag/v2.0.8
 [2.0.9]: https://github.com/haraka/message-stream/releases/tag/v2.0.9
 [2.0.10]: https://github.com/haraka/message-stream/releases/tag/v2.0.10
+[2.0.11]: https://github.com/haraka/message-stream/releases/tag/v2.0.11
