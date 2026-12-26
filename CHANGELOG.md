@@ -4,6 +4,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+### [3.0.2] - 2026-12-26
+
+- fix(security): dot-stuff headers for the queue
+
 ### [3.0.1] - 2026-12-03
 
 - noop
@@ -180,3 +184,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 [2.0.10]: https://github.com/haraka/message-stream/releases/tag/v2.0.10
 [3.0.0]: https://github.com/haraka/message-stream/releases/tag/v3.0.0
 [3.0.1]: https://github.com/haraka/message-stream/releases/tag/v3.0.1
+[3.0.2]: https://github.com/haraka/message-stream/releases/tag/v3.0.2
